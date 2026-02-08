@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF 智慧轉 PPTX - 數學老師的教學神器</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useRef, useEffect } = React;
+        
+        // 定義圖件組件 (模擬 lucide-react)
+        const Icon = ({ name, className }) => {
+            useEffect(() => {
+                if (window.lucide) {
+                    window.lucide.createIcons();
+                }
+            }, [name]);
+            return <i data-lucide={name} className={className}></i>;
+        };
+
+        const loadScript = (src) => {
+            return new Promise((resolve, reject) => {
+                if (document.querySelector(`script[src="${src}"]`)) {
+                    resolve();
+                    return;
+                }
+                const script = document.createElement('script');
+                script.src = src;
+                script.async = true;
+                script.onload = resolve;
+                script.onerror = reject;
+                document.body.appendChild(script);
+            });
+        };
+
+        const App = () => {
+            const [isReady, setIsReady] = useState(false);
+            const [file, setFile] = useState(null);
+            const [pdfDoc, setPdfDoc] = useState(null);
+            const [totalPdfPages, setTotalPdfPages] = useState(0);
+            const [status, setStatus] = useState('idle');
+            const [progress, setProgress] = useState(0);
+            const [statusMessage, setStatusMessage] = useState('');
+            const [rangeMode, setRangeMode] = useState('all');
+            const [customRange, setCustomRange] = useState('');
+            const fileInputRef = useRef(null);
+
+            useEffect(() => {
+                const init = async () => {
+                    try {
+                        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+                        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                        await loadScript('https://cdn.jsdelivr.net/gh/gitbrent/pptxgenjs@3.12.0/libs/jszip.min.js');
+                        await loadScript('https://cdn.jsdelivr.net/gh/gitbrent/pptxgenjs@3.12.0/dist/pptxgen.min.js');
+                        setIsReady(true);
+                        if (window.lucide) window.lucide.createIcons();
+                    } catch (error) {
+                        setStatus('error');
+                        setStatusMessage('系統初始化失敗。');
+                    }
+                };
+                init();
+            }, []);
+
+            const processFile = async (selectedFile) => {
+                if (selectedFile && selectedFile.type === 'application/pdf') {
+                    setFile(selectedFile);
+                    setStatus('idle');
+                    try {
+                        const arrayBuffer = await selectedFile.arrayBuffer();
+                        const pdf = await window.pdfjsLib.getDocument(arrayBuffer).promise;
+                        setPdfDoc(pdf);
+                        setTotalPdfPages(pdf.numPages);
+                        setCustomRange(`1-${pdf.numPages}`);
+                    } catch (err) {
+                        setStatus('error');
+                        setStatusMessage('讀取 PDF 資訊失敗。');
+                    }
+                }
+            };
+
+            const parsePages = (input, max) => {
+                const pages = new Set();
+                const parts = input.split(/[,，\s]+/);
+                parts.forEach(part => {
+                    if (part.includes('-')) {
+                        const [start, end] = part.split('-').map(n => parseInt(n.trim()));
+                        if (!isNaN(start) && !isNaN(end)) {
+                            for (let i = Math.min(start, end); i <= Math.max(start, end); i++) {
+                                if (i >= 1 && i <= max) pages.add(i);
+                            }
+                        }
+                    } else {
+                        const page = parseInt(part.trim());
+                        if (!isNaN(page) && page >= 1 && page <= max) pages.add(page);
+                    }
+                });
+                return Array.from(pages).sort((a, b) => a - b);
+            };
+
+            const convertToPptx = async () => {
+                let pagesToProcess = rangeMode === 'all' 
+                    ? Array.from({length: totalPdfPages}, (_, i) => i + 1)
+                    : parsePages(customRange, totalPdfPages);
+                
+                if (pagesToProcess.length === 0) {
+                    alert('請輸入有效頁碼');
+                    return;
+                }
+
+                setStatus('processing');
+                try {
+                    const pres = new PptxGenJS();
+                    pres.layout = 'LAYOUT_16x9'; 
+                    for (let idx = 0; idx < pagesToProcess.length; idx++) {
+                        const pageNum = pagesToProcess[idx];
+                        setStatusMessage(`轉換中: 第 ${pageNum} 頁 (${idx + 1}/${pagesToProcess.length})`);
+                        setProgress(Math.round((idx / pagesToProcess.length) * 100));
+                        const page = await pdfDoc.getPage(pageNum);
+                        const viewport = page.getViewport({ scale: 2.0 });
+                        const canvas = document.createElement('canvas');
+                        canvas.height = viewport.height;
+                        canvas.width = viewport.width;
+                        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+                        pres.addSlide().addImage({ data: canvas.toDataURL('image/png'), x: 0, y: 0, w: '100%', h: '100%' });
+                    }
+                    await pres.writeFile({ fileName: file.name.replace('.pdf', '') + '.pptx' });
+                    setStatus('completed');
+                } catch (err) {
+                    setStatus('error');
+                    setStatusMessage('錯誤：' + err.message);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-50 text-slate-800 font-sans p-4 md:p-8 flex flex-col items-center">
+                    <header className="w-full max-w-3xl mb-8 text-center">
+                        <div className="inline-flex items-center justify-center p-3 bg-indigo-600 rounded-2xl shadow-lg mb-4">
+                            <Icon name="presentation" className="text-white w-8 h-8" />
+                        </div>
+                        <h1 className="text-3xl font-bold text-slate-900 mb-2">PDF 智慧轉 PPTX</h1>
+                        <p className="text-slate-600">讓數學老師的講義轉換更隨心所欲</p>
+                    </header>
+
+                    <div className="w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden">
+                        {!file ? (
+                            <div className="p-16 flex flex-col items-center justify-center cursor-pointer group" onClick={() => fileInputRef.current.click()}>
+                                <div className="w-20 h-20 bg-indigo-50 rounded-full flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
+                                    <Icon name="upload" className="w-10 h-10 text-indigo-500" />
+                                </div>
+                                <h3 className="text-xl font-bold text-slate-700">點擊上傳 PDF 簡報</h3>
+                                <input type="file" accept="application/pdf" className="hidden" ref={fileInputRef} onChange={(e) => processFile(e.target.files[0])} />
+                            </div>
+                        ) : (
+                            <div className="p-8">
+                                <div className="flex items-center bg-slate-50 rounded-2xl p-4 mb-8 border border-slate-200">
+                                    <div className="bg-red-500 p-3 rounded-xl mr-4 shadow-sm text-white">
+                                        <Icon name="file-text" className="w-6 h-6" />
+                                    </div>
+                                    <div className="flex-1 overflow-hidden">
+                                        <h4 className="font-bold text-slate-800 truncate">{file.name}</h4>
+                                        <p className="text-sm text-slate-500">共 {totalPdfPages} 頁</p>
+                                    </div>
+                                    {status === 'idle' && <button onClick={() => setFile(null)} className="text-slate-400 hover:text-red-500"><Icon name="x" className="w-6 h-6" /></button>}
+                                </div>
+
+                                {status === 'idle' && (
+                                    <div className="space-y-6">
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <button onClick={() => setRangeMode('all')} className={`py-3 rounded-xl border-2 font-semibold ${rangeMode === 'all' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100'}`}>全部頁數</button>
+                                            <button onClick={() => setRangeMode('custom')} className={`py-3 rounded-xl border-2 font-semibold ${rangeMode === 'custom' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100'}`}>自訂範圍</button>
+                                        </div>
+                                        {rangeMode === 'custom' && <input type="text" value={customRange} onChange={(e) => setCustomRange(e.target.value)} placeholder="例如: 1-5, 8" className="w-full p-4 bg-slate-50 border-2 rounded-xl focus:border-indigo-500 focus:outline-none" />}
+                                        <button onClick={convertToPptx} className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold text-lg shadow-lg hover:bg-indigo-700 flex items-center justify-center">
+                                            開始轉換 <Icon name="arrow-right" className="ml-2 w-5 h-5" />
+                                        </button>
+                                    </div>
+                                )}
+
+                                {status === 'processing' && (
+                                    <div className="py-6 text-center">
+                                        <div className="w-full bg-slate-100 h-4 rounded-full mb-4 overflow-hidden">
+                                            <div className="bg-indigo-600 h-full transition-all" style={{ width: `${progress}%` }}></div>
+                                        </div>
+                                        <p className="text-indigo-600 font-medium flex items-center justify-center">
+                                            <Icon name="loader-2" className="w-5 h-5 mr-3 animate-spin" /> {statusMessage}
+                                        </p>
+                                    </div>
+                                )}
+
+                                {status === 'completed' && (
+                                    <div className="text-center py-6 bg-green-50 rounded-2xl border border-green-100">
+                                        <Icon name="check-circle" className="text-green-500 w-16 h-16 mx-auto mb-4" />
+                                        <h3 className="text-2xl font-bold text-green-900 mb-2">轉換成功！</h3>
+                                        <button onClick={() => {setFile(null); setStatus('idle');}} className="text-green-700 font-bold underline">轉換下一個檔案</button>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
